@@ -326,6 +326,7 @@ body.hasdock .fwa{bottom:96px}
 .ok2{width:100%;min-height:46px;border-radius:12px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);font-weight:800;margin-top:8px}
 .clr{margin-top:12px}
 .wa.gf{background:#673ab7;margin-top:0}
+.dbok{color:#1f8a70;font-weight:800;margin:8px 0}.dbno{color:#c4183c;font-weight:700;font-size:14px;margin:8px 0}
 .pay{display:grid;gap:8px;margin-top:6px}
 .pay label{display:flex;align-items:center;gap:10px;min-height:46px;padding:0 14px;border:1.5px solid var(--line);border-radius:12px;font-weight:600;cursor:pointer}
 .pay label:has(input:checked){border-color:var(--wine);background:var(--card)}
@@ -368,7 +369,10 @@ const COUPONS = {             // code: percent off, minimum order, note shown to
    Pincode, Items, Total, Payment), link it to a Google Sheet, open "Get pre-filled link", type the words
    ORDERID NAME MOBILE ADDRESS PINCODE ITEMS TOTAL PAYMENT into the matching questions, and paste the link here. */
 const GOOGLE_FORM_LINK = "";
-const SHOP_URL = "https://claude.ai/artifact/9sJeYrNtKcEQ4KoQapLpKb"; // link used when sharing a product
+const SHOP_URL = "https://sathyapriyaa-git.github.io/unique/"; // link used when sharing a product
+/* MongoDB: every order is also saved in MongoDB through your Unique server (npm start).
+   Put your server link here. "" = don't save to MongoDB (WhatsApp only). */
+const ORDER_SERVER = "http://localhost:3000";
 /* Products: put your photo in img:"" to replace the illustration.
    Optional: desc:"short description", stock:false to mark Out of stock */
 const PRODUCTS = [
@@ -532,8 +536,23 @@ function drawForm(){
 }
 function serviceable(pin){return !DELIVERY_PINCODES.length||DELIVERY_PINCODES.some(p=>pin.startsWith(p))}
 function normMobile(v){let d=v.replace(/\D/g,"");if(d.length===12&&d.startsWith("91"))d=d.slice(2);else if(d.length===11&&d.startsWith("0"))d=d.slice(1);return d}
-let lastOrder=null;
-function place(){
+let lastOrder=null, busy=false;
+const SRV=(()=>{const s=ORDER_SERVER.trim().replace(/\/+$/,"");try{if(s&&location.origin===new URL(s).origin)return ""}catch(e){}return s})();
+async function saveToDb(o){
+  if(!ORDER_SERVER.trim())return {skip:true};
+  try{
+    const r0=await fetch(SRV+"/api/shop",{cache:"no-store"}), s=await r0.json();
+    const byName={};for(const p of s.products||[])byName[p.name.trim().toLowerCase()]=p.id;
+    const items=o.items.map(x=>({id:byName[x.name.trim().toLowerCase()],qty:x.qty}));
+    if(items.some(x=>!x.id))return {ok:false,stop:true,msg:"Some products aren't in MongoDB yet. Run npm run seed, then try again."};
+    const r=await fetch(SRV+"/api/orders",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:o.name,mobile:o.mobile,address:o.address,pincode:o.pin,payment:o.pay,coupon:o.coupon||"",items})});
+    let d=null;try{d=await r.json()}catch(e){}
+    if(r.ok&&d&&d.id)return {ok:true,id:d.id};
+    return {ok:false,stop:r.status>=400&&r.status<500,msg:(d&&d.error)||"The server couldn't save the order."};
+  }catch(e){return {ok:false,msg:"Couldn't reach the Unique server, so this order wasn't saved in MongoDB. Is npm start running?"}}
+}
+async function place(){
+  if(busy)return;
   const f=new FormData($("#f")), v=k=>(f.get(k)||"").toString().trim();
   const name=v("name"),mobile=normMobile(v("mobile")),address=v("address"),pin=v("pin").replace(/\D/g,""),pay=v("pay")||payOptions()[0];
   const err=!name?"Please enter your name.":!/^[6-9]\d{9}$/.test(mobile)?"Please enter a valid 10-digit mobile number.":address.length<8?"Please enter your full address.":!/^[1-9]\d{5}$/.test(pin)?"Please enter a valid 6-digit pincode.":!serviceable(pin)?"Sorry, we don't deliver to this pincode yet.":"";
@@ -541,7 +560,11 @@ function place(){
   try{localStorage.setItem("shopCustomer",JSON.stringify({name,mobile,address,pin,pay}))}catch(e){}
   const src=items(), t=totals(src), its=Object.keys(src).map(id=>{const p=PRODUCTS.find(x=>x.id==id);return p?{id:p.id,name:p.name,price:p.price,qty:src[id]}:null}).filter(Boolean);
   const lines=its.map((x,i)=>`${i+1}. ${x.name} (${inr(x.price)} × ${x.qty}) = ${inr(x.price*x.qty)}`);
-  const oid="OD"+Date.now().toString().slice(-6);
+  const btn=$("#place");busy=true;if(btn){btn.disabled=true;btn.textContent="Saving your order…"}
+  const db=await saveToDb({name,mobile,address,pin,pay,coupon:t.cp&&t.cp.ok?t.cp.code:"",items:its});
+  busy=false;
+  if(db.stop){$("#err").textContent=db.msg;if(btn){btn.disabled=false;btn.textContent=GOOGLE_FORM_LINK?"Continue to send order":"Send order on WhatsApp"}return}
+  const oid=db.ok?db.id:"OD"+Date.now().toString().slice(-6);
   const msg=`🛍️ *New Order – ${SHOP_NAME}*\nOrder ID: ${oid}\n\n*Items*\n${lines.join("\n")}\n\nSubtotal: ${inr(t.sub)}${t.disc?`\nCoupon ${t.cp.code}: − ${inr(t.disc)}`:""}\nDelivery: ${t.del?inr(t.del):"FREE"}\n*Total: ${inr(t.total)}*\nPayment: ${pay}\n\n*Customer details*\nName: ${name}\nMobile: ${mobile}\nAddress: ${address}\nPincode: ${pin}`;
   const url="https://wa.me/"+WHATSAPP.replace(/\D/g,"")+"?text="+encodeURIComponent(msg);
   lastOrder={id:oid,date:Date.now(),items:its,total:t.total,pay};
@@ -550,6 +573,7 @@ function place(){
   const upiUrl=upiNow?`upi://pay?pa=${encodeURIComponent(UPI_ID)}&pn=${encodeURIComponent(SHOP_NAME)}&am=${t.total}&cu=INR&tn=${encodeURIComponent("Order "+oid)}`:"";
   view="done";$("#dTitle").textContent="Almost done";
   $("#db").innerHTML=`<div class="done"><div class="ok">✓</div><h2 style="font-size:30px">Order ready, ${esc(name.split(" ")[0])}!</h2>
+  ${db.ok?`<p class="dbok">✓ Order ${esc(oid)} saved in MongoDB</p>`:db.skip?"":`<p class="dbno">${esc(db.msg)}</p>`}
   ${upiNow?`<div class="upi"><b>Pay ${inr(t.total)} by UPI</b><div id="qr" aria-label="UPI QR code"></div><a class="cbtn upibtn" href="${esc(upiUrl)}">Open UPI app (GPay / PhonePe / Paytm)</a><p class="hint">Or pay to UPI ID <b>${esc(UPI_ID)}</b> <button class="rm" id="cpUpi">Copy</button></p></div>`:""}
   <p class="note"><b>Step ${upiNow?2:1}:</b> ${gUrl?"choose how to send your order. It opens with everything filled in.":"tap the green button. WhatsApp opens with your order typed in."}<br><b>Step ${upiNow?3:2}:</b> press <b>${gUrl?"Send in WhatsApp, or Submit on the form":"Send"}</b>${upiNow?" (add your payment screenshot on WhatsApp)":""}. Your order is placed once it’s sent.</p>
   <a class="wa" href="${esc(url)}" target="_blank" rel="noopener" id="waLink">Send order on WhatsApp</a>
